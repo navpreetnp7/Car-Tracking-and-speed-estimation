@@ -1,96 +1,87 @@
-# Vehicle detection and tracking module
+# Vehicle detection, tracking, and speed estimation
 
-Vehicle detection and tracking module is implemented using Pretrained YOLOv4 on COCO dataset for object detection, DeepSort Model for object tracking, and TensorFlow library. We take the output of YOLO (You Only Look Once) and feed these object detections into Deep SORT (Simple Online and Realtime Tracking with a Deep Association Metric) in to create a highly accurate object tracker and then estimate the speed (in px/sec) using the Euclidean distances between the bounding boxes of each car.
+This project combines a pretrained YOLOv4/YOLOv3 detector, Deep SORT tracking,
+and TensorFlow to detect vehicles, maintain track IDs, and estimate image-plane
+speed from consecutive tracked positions.
 
-## Demo of Vehicle Tracking with Speed Estimation
+> **Speed units:** the displayed speed is **pixels per second (px/s)**. It is
+> calculated from the source video's frame rate and is not a real-world speed
+> such as km/h or mph. Physical speed requires camera calibration and scene
+> geometry.
 
-![demo](outputs/demo.gif)
+## Requirements
 
-
-
-## Running the Module
-
-Install all the dependencies and create conda environment to run the model.
+The supported dependency set is pinned in `requirements-gpu.txt` to avoid the
+legacy TensorFlow/NumPy incompatibilities in the original environment. The
+provided Conda environment uses Python 3.10, TensorFlow 2.11.1, NumPy 1.23.5,
+CUDA 11.2, and cuDNN 8.1.
 
 ```bash
 conda env create -f conda-gpu.yml
-conda activate yolov4-g
+conda activate yolov4-gpu
 ```
 
-### Download the pretrained weights for YOLOv4
+For a CPU-only setup, create a Python 3.10 environment and install
+`requirements-gpu.txt`; TensorFlow 2.11.1 runs CPU-only on native Windows. On
+Linux/WSL2, the standard TensorFlow 2.11.1 package can use a compatible NVIDIA
+CUDA/cuDNN installation.
 
-We will use the pre-trained weights for our module which can be downloaded from below url.
- https://drive.google.com/open?id=1cewMfusmPjYWbrnuJRuKhPMwRe_b9PaT
+## Model files
 
-These weights are trained using the **COCO** dataset.
-Copy and paste yolov4.weights from your downloads folder into the 'data' folder of this repository.
+Download the pretrained Darknet YOLOv4 weights and save them as
+`data/yolov4.weights` (or pass a different path to `save_model.py`). The
+appearance embedding graph used by Deep SORT is included at
+`model_data/mars-small128.pb`.
 
-### Executing the module
-
-First we convert the .weights into the corresponding TensorFlow model which will be saved to a checkpoints folder. Then we run the object_tracker.py script to run our object tracker with YOLOv4, DeepSort and TensorFlow.
-
-The input video is placed in the location *./data/video/* and the output video in *./outputs/*
+Convert the Darknet weights to a TensorFlow SavedModel:
 
 ```bash
-# Convert darknet weights to tensorflow model
-python save_model.py --model yolov4 
-
-# Run yolov4 deep sort object tracker on video
-python object_tracker.py --video ./data/video/test.mp4 --output ./outputs/demo.avi --model yolov4
+python save_model.py --model yolov4 --weights ./data/yolov4.weights \
+  --output ./checkpoints/yolov4-416
 ```
 
+## Run on a video
 
-## YOLO (You Only Look Once)
+Place your video under `data/video/`, then run:
 
-Its a real-time object detection algorithm, which is one of the most effective object detection algorithms. Object detection is a critical capability of autonomous vehicle technology. YOLO achieves high accuracy while also being able to run in real-time. The algorithm “only looks once” at the image in the sense that it requires  only one forward propagation pass through the neural network to make  predictions. After non-max suppression (which makes sure the object  detection algorithm only detects each object once), it then outputs  recognized objects together with the bounding boxes.
-
-With YOLO, a single CNN simultaneously predicts multiple bounding boxes  and class probabilities for those boxes. YOLO trains on full images and  directly optimizes detection performance.
-
-
-
-## Deep SORT
-
-Deep SORT is an extension to SORT (Simple Real time Tracker). It is the most popular and one of the most widely used elegant object tracking framework. The Concepts used by Deep Sort are :
-
-#### The Kalman filter
-
-Kalman filter is a crucial component in deep SORT. The variables have only absolute position and velocity factors, since we are assuming a simple linear velocity model. The Kalman filter helps us factor in the noise in detection and uses prior state in predicting a  good fit for bounding boxes.
-
-For each detection, we create a “Track”, that has all the necessary  state information. It also has a parameter to track and delete tracks  that had their last successful detection long back, as those objects  would have left the scene.
-
-Also, to eliminate duplicate tracks, there is a minimum number of detections threshold for the first few frames. 
-
-#### Distance metric
-
-We use the squared Mahalanobis distance (effective metric when dealing with distributions)  to incorporate the uncertainties from the Kalman  filter. Thresholding this distance can give us a very good idea on the  actual associations. This metric is more accurate than say, euclidean  distance as we are effectively measuring distance between 2  distributions 
-
-#### Hungarian algorithm
-
-We use the standard Hungarian algorithm, which is very effective and a simple data association problem. We use it using a a single line import on sklearn.
-
-#### Appearance feature vector
-
-The idea to obtain a vector that can describe all the features of a  given image is quite simple. We first build a classifier over our  dataset, train it till it achieves a reasonably good accuracy, and then  strip the final classification layer. Assuming a classical architecture, we will be left with a dense layer producing a single feature vector,  waiting to be classified.
-
-
-
-```
-A simple distance metric, combined with a powerful deep learning technique is all it takes for deep SORT to be an elegant Object trackers.
+```bash
+python object_tracker.py \
+  --video ./data/video/test.mp4 \
+  --output ./outputs/tracked.avi \
+  --output_format XVID \
+  --model yolov4
 ```
 
+For MP4 output, use a compatible codec such as `mp4v` and an `.mp4` filename:
 
+```bash
+python object_tracker.py --video ./data/video/test.mp4 \
+  --output ./outputs/tracked.mp4 --output_format mp4v --dont_show
+```
 
-### References  
+Use `--video 0` for the default webcam. The default detector input size is 416
+and must be a positive multiple of 32. `--score` and `--iou` must be between 0
+and 1. The tracker currently filters detections to the COCO `car` class.
 
-https://github.com/hunglc007/tensorflow-yolov4-tflite
+## Speed estimation
 
-https://github.com/nwojke/deep_sort
+For each confirmed track, the center-point displacement between observations
+is multiplied by the source frame rate and divided by the number of elapsed
+video frames. This avoids using variable model-inference latency as the time
+base. If the video does not report a valid frame rate, the application uses a
+30 FPS fallback and logs a warning.
 
-https://github.com/theAIGuysCode/yolov4-deepsort
+## Tests
 
-https://medium.com/@riteshkanjee/deepsort-deep-learning-applied-to-object-tracking-924f59f99104
+Run the CPU-level regression tests (they do not require TensorFlow or model
+weights):
 
-https://medium.com/@jonathan_hui/real-time-object-detection-with-yolo-yolov2-28b1b93e2088
+```bash
+python -m pytest -q
+```
 
+## References
 
-
+- https://github.com/hunglc007/tensorflow-yolov4-tflite
+- https://github.com/nwojke/deep_sort
+- https://github.com/theAIGuysCode/yolov4-deepsort

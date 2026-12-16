@@ -306,7 +306,7 @@ class Dataset(object):
             bbox_coor = bbox[:4]
             bbox_class_ind = bbox[4]
 
-            onehot = np.zeros(self.num_classes, dtype=np.float)
+            onehot = np.zeros(self.num_classes, dtype=np.float64)
             onehot[bbox_class_ind] = 1.0
             uniform_distribution = np.full(
                 self.num_classes, 1.0 / self.num_classes

@@ -29,10 +29,18 @@ class Detection(object):
     """
 
     def __init__(self, tlwh, confidence, class_name, feature):
-        self.tlwh = np.asarray(tlwh, dtype=np.float)
+        self.tlwh = np.asarray(tlwh, dtype=np.float32)
+        if self.tlwh.shape != (4,) or not np.all(np.isfinite(self.tlwh)):
+            raise ValueError("tlwh must contain four finite values")
+        if self.tlwh[2] <= 0 or self.tlwh[3] <= 0:
+            raise ValueError("bounding-box width and height must be positive")
         self.confidence = float(confidence)
+        if not np.isfinite(self.confidence):
+            raise ValueError("confidence must be finite")
         self.class_name = class_name
-        self.feature = np.asarray(feature, dtype=np.float32)
+        self.feature = np.asarray(feature, dtype=np.float32).reshape(-1)
+        if not np.all(np.isfinite(self.feature)):
+            raise ValueError("feature vector must contain finite values")
 
     def get_class(self):
         return self.class_name
@@ -51,5 +59,5 @@ class Detection(object):
         """
         ret = self.tlwh.copy()
         ret[:2] += ret[2:] / 2
-        ret[2] /= ret[3]
+        ret[2] /= max(float(ret[3]), np.finfo(np.float32).eps)
         return ret

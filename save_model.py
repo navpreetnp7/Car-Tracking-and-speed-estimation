@@ -14,6 +14,10 @@ flags.DEFINE_string('framework', 'tf', 'define what framework do you want to con
 flags.DEFINE_string('model', 'yolov4', 'yolov3 or yolov4')
 
 def save_tf():
+  if FLAGS.input_size <= 0 or FLAGS.input_size % 32 != 0:
+    raise ValueError("input_size must be a positive multiple of 32")
+  if not 0.0 <= FLAGS.score_thres <= 1.0:
+    raise ValueError("score_thres must be between 0 and 1")
   STRIDES, ANCHORS, NUM_CLASS, XYSCALE = utils.load_config(FLAGS)
 
   input_layer = tf.keras.layers.Input([FLAGS.input_size, FLAGS.input_size, 3])

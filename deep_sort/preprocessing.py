@@ -4,71 +4,51 @@ import cv2
 
 
 def non_max_suppression(boxes, classes, max_bbox_overlap, scores=None):
-    """Suppress overlapping detections.
+    """Return indices of detections surviving class-aware NMS.
 
-    Original code from [1]_ has been adapted to include confidence score.
-
-    .. [1] http://www.pyimagesearch.com/2015/02/16/
-           faster-non-maximum-suppression-python/
-
-    Examples
-    --------
-
-        >>> boxes = [d.roi for d in detections]
-        >>> classes = [d.classes for d in detections]
-        >>> scores = [d.confidence for d in detections]
-        >>> indices = non_max_suppression(boxes, max_bbox_overlap, scores)
-        >>> detections = [detections[i] for i in indices]
-
-    Parameters
-    ----------
-    boxes : ndarray
-        Array of ROIs (x, y, width, height).
-    max_bbox_overlap : float
-        ROIs that overlap more than this values are suppressed.
-    scores : Optional[array_like]
-        Detector confidence score.
-
-    Returns
-    -------
-    List[int]
-        Returns indices of detections that have survived non-maxima suppression.
-
+    Boxes use ``(x, y, width, height)``. Overlap is measured relative to
+    each candidate box, matching the original Deep SORT implementation.
     """
-    if len(boxes) == 0:
+    boxes = np.asarray(boxes, dtype=np.float32)
+    if boxes.size == 0:
         return []
+    if boxes.ndim != 2 or boxes.shape[1] != 4:
+        raise ValueError("boxes must have shape (N, 4)")
+    if not 0.0 <= max_bbox_overlap <= 1.0:
+        raise ValueError("max_bbox_overlap must be between 0 and 1")
+    if not np.all(np.isfinite(boxes)) or np.any(boxes[:, 2:] <= 0):
+        raise ValueError("boxes must be finite with positive width and height")
 
-    boxes = boxes.astype(np.float)
-    pick = []
-
-    x1 = boxes[:, 0]
-    y1 = boxes[:, 1]
-    x2 = boxes[:, 2] + boxes[:, 0]
-    y2 = boxes[:, 3] + boxes[:, 1]
-
-    area = (x2 - x1 + 1) * (y2 - y1 + 1)
+    classes = np.asarray(classes)
+    if len(classes) != len(boxes):
+        raise ValueError("classes and boxes must have the same length")
     if scores is not None:
-        idxs = np.argsort(scores)
-    else:
-        idxs = np.argsort(y2)
+        scores = np.asarray(scores, dtype=np.float32)
+        if scores.shape != (len(boxes),):
+            raise ValueError("scores must contain one value per box")
+        if not np.all(np.isfinite(scores)):
+            raise ValueError("scores must be finite")
 
-    while len(idxs) > 0:
-        last = len(idxs) - 1
-        i = idxs[last]
-        pick.append(i)
+    x1, y1 = boxes[:, 0], boxes[:, 1]
+    x2, y2 = x1 + boxes[:, 2], y1 + boxes[:, 3]
+    area = boxes[:, 2] * boxes[:, 3]
+    order = np.argsort(scores if scores is not None else y2)
+    picked = []
 
-        xx1 = np.maximum(x1[i], x1[idxs[:last]])
-        yy1 = np.maximum(y1[i], y1[idxs[:last]])
-        xx2 = np.minimum(x2[i], x2[idxs[:last]])
-        yy2 = np.minimum(y2[i], y2[idxs[:last]])
+    while order.size:
+        current = int(order[-1])
+        picked.append(current)
+        remaining = order[:-1]
+        if not remaining.size:
+            break
 
-        w = np.maximum(0, xx2 - xx1 + 1)
-        h = np.maximum(0, yy2 - yy1 + 1)
+        xx1 = np.maximum(x1[current], x1[remaining])
+        yy1 = np.maximum(y1[current], y1[remaining])
+        xx2 = np.minimum(x2[current], x2[remaining])
+        yy2 = np.minimum(y2[current], y2[remaining])
+        intersection = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+        overlap = intersection / np.maximum(area[remaining], np.finfo(np.float32).eps)
+        suppress = (overlap > max_bbox_overlap) & (classes[remaining] == classes[current])
+        order = remaining[~suppress]
 
-        overlap = (w * h) / area[idxs[:last]]
-
-        idxs = np.delete(
-            idxs, np.concatenate(
-                ([last], np.where(overlap > max_bbox_overlap)[0])))
-
-    return pick
+    return picked

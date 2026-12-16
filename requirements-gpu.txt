@@ -1,8 +1,14 @@
-tensorflow-gpu==2.3.0rc0
-opencv-python==4.1.1.26
-lxml
-tqdm
-absl-py
-matplotlib
-easydict
-pillow
+# Tested-compatible version family for this TensorFlow 2.x / TF-Slim project.
+# TensorFlow 2.11.1 includes the CVE-2023-25668 fix. GPU use requires Linux/WSL2;
+# Native-Windows TensorFlow 2.11+ is CPU-only.
+tensorflow==2.11.1
+numpy==1.23.5
+scipy==1.10.1
+opencv-python==4.8.1.78
+matplotlib==3.7.5
+absl-py>=1.0,<3
+lxml>=4.9
+tqdm>=4.64
+easydict>=1.10
+Pillow>=9.0
+tf-slim==1.1.0

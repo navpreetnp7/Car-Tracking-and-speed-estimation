@@ -49,8 +49,11 @@ def _cosine_distance(a, b, data_is_normalized=False):
 
     """
     if not data_is_normalized:
-        a = np.asarray(a) / np.linalg.norm(a, axis=1, keepdims=True)
-        b = np.asarray(b) / np.linalg.norm(b, axis=1, keepdims=True)
+        a = np.asarray(a, dtype=np.float32)
+        b = np.asarray(b, dtype=np.float32)
+        eps = np.finfo(np.float32).eps
+        a = a / np.maximum(np.linalg.norm(a, axis=1, keepdims=True), eps)
+        b = b / np.maximum(np.linalg.norm(b, axis=1, keepdims=True), eps)
     return 1. - np.dot(a, b.T)
 
 

@@ -1,6 +1,7 @@
 import cv2
 import random
 import colorsys
+import os
 import numpy as np
 import tensorflow as tf
 from core.config import cfg
@@ -19,6 +20,10 @@ def load_freeze_layer(model='yolov4', tiny=False):
     return freeze_layouts
 
 def load_weights(model, weights_file, model_name='yolov4', is_tiny=False):
+    if model_name not in ('yolov3', 'yolov4'):
+        raise ValueError("model_name must be 'yolov3' or 'yolov4'")
+    if not os.path.isfile(weights_file):
+        raise FileNotFoundError("Darknet weights file not found: {}".format(weights_file))
     if is_tiny:
         if model_name == 'yolov3':
             layer_size = 13
@@ -33,43 +38,50 @@ def load_weights(model, weights_file, model_name='yolov4', is_tiny=False):
         else:
             layer_size = 110
             output_pos = [93, 101, 109]
-    wf = open(weights_file, 'rb')
-    major, minor, revision, seen, _ = np.fromfile(wf, dtype=np.int32, count=5)
+    with open(weights_file, 'rb') as wf:
+        header = np.fromfile(wf, dtype=np.int32, count=5)
+        if header.size != 5:
+            raise ValueError("Invalid Darknet weights header: {}".format(weights_file))
 
-    j = 0
-    for i in range(layer_size):
-        conv_layer_name = 'conv2d_%d' %i if i > 0 else 'conv2d'
-        bn_layer_name = 'batch_normalization_%d' %j if j > 0 else 'batch_normalization'
+        j = 0
+        for i in range(layer_size):
+            conv_layer_name = 'conv2d_%d' %i if i > 0 else 'conv2d'
+            bn_layer_name = 'batch_normalization_%d' %j if j > 0 else 'batch_normalization'
 
-        conv_layer = model.get_layer(conv_layer_name)
-        filters = conv_layer.filters
-        k_size = conv_layer.kernel_size[0]
-        in_dim = conv_layer.input_shape[-1]
+            conv_layer = model.get_layer(conv_layer_name)
+            filters = conv_layer.filters
+            k_size = conv_layer.kernel_size[0]
+            in_dim = conv_layer.input_shape[-1]
 
-        if i not in output_pos:
-            # darknet weights: [beta, gamma, mean, variance]
-            bn_weights = np.fromfile(wf, dtype=np.float32, count=4 * filters)
-            # tf weights: [gamma, beta, mean, variance]
-            bn_weights = bn_weights.reshape((4, filters))[[1, 0, 2, 3]]
-            bn_layer = model.get_layer(bn_layer_name)
-            j += 1
-        else:
-            conv_bias = np.fromfile(wf, dtype=np.float32, count=filters)
+            if i not in output_pos:
+                # darknet weights: [beta, gamma, mean, variance]
+                bn_weights = np.fromfile(wf, dtype=np.float32, count=4 * filters)
+                if bn_weights.size != 4 * filters:
+                    raise ValueError("Darknet weights file is truncated at layer {}".format(i))
+                # tf weights: [gamma, beta, mean, variance]
+                bn_weights = bn_weights.reshape((4, filters))[[1, 0, 2, 3]]
+                bn_layer = model.get_layer(bn_layer_name)
+                j += 1
+            else:
+                conv_bias = np.fromfile(wf, dtype=np.float32, count=filters)
+                if conv_bias.size != filters:
+                    raise ValueError("Darknet weights file is truncated at layer {}".format(i))
 
-        # darknet shape (out_dim, in_dim, height, width)
-        conv_shape = (filters, in_dim, k_size, k_size)
-        conv_weights = np.fromfile(wf, dtype=np.float32, count=np.product(conv_shape))
-        # tf shape (height, width, in_dim, out_dim)
-        conv_weights = conv_weights.reshape(conv_shape).transpose([2, 3, 1, 0])
+            # darknet shape (out_dim, in_dim, height, width)
+            conv_shape = (filters, in_dim, k_size, k_size)
+            conv_weights = np.fromfile(wf, dtype=np.float32, count=np.prod(conv_shape))
+            if conv_weights.size != np.prod(conv_shape):
+                raise ValueError("Darknet weights file is truncated at layer {}".format(i))
+            # tf shape (height, width, in_dim, out_dim)
+            conv_weights = conv_weights.reshape(conv_shape).transpose([2, 3, 1, 0])
 
-        if i not in output_pos:
-            conv_layer.set_weights([conv_weights])
-            bn_layer.set_weights(bn_weights)
-        else:
-            conv_layer.set_weights([conv_weights, conv_bias])
+            if i not in output_pos:
+                conv_layer.set_weights([conv_weights])
+                bn_layer.set_weights(bn_weights)
+            else:
+                conv_layer.set_weights([conv_weights, conv_bias])
 
-    # assert len(wf.read()) == 0, 'failed to read all data'
-    wf.close()
+        # The model's final layers should consume all expected tensors.
 
 
 def read_class_names(class_file_name):
@@ -80,6 +92,8 @@ def read_class_names(class_file_name):
     return names
 
 def load_config(FLAGS):
+    if FLAGS.model not in ('yolov3', 'yolov4'):
+        raise ValueError("model must be 'yolov3' or 'yolov4'")
     if FLAGS.tiny:
         STRIDES = np.array(cfg.YOLO.STRIDES_TINY)
         ANCHORS = get_anchors(cfg.YOLO.ANCHORS_TINY, FLAGS.tiny)
@@ -104,11 +118,15 @@ def get_anchors(anchors_path, tiny=False):
 
 def image_preprocess(image, target_size, gt_boxes=None):
 
-    ih, iw    = target_size
-    h,  w, _  = image.shape
+    if image is None or image.ndim != 3 or image.shape[2] != 3:
+        raise ValueError("image must be a valid 3-channel image")
+    ih, iw = (int(target_size[0]), int(target_size[1]))
+    if ih <= 0 or iw <= 0:
+        raise ValueError("target_size dimensions must be positive")
+    h, w, _ = image.shape
 
-    scale = min(iw/w, ih/h)
-    nw, nh  = int(scale * w), int(scale * h)
+    scale = min(iw / w, ih / h)
+    nw, nh = max(1, int(scale * w)), max(1, int(scale * h))
     image_resized = cv2.resize(image, (nw, nh))
 
     image_paded = np.full(shape=[ih, iw, 3], fill_value=128.0)
@@ -126,15 +144,27 @@ def image_preprocess(image, target_size, gt_boxes=None):
 
 # helper function to convert bounding boxes from normalized ymin, xmin, ymax, xmax ---> xmin, ymin, xmax, ymax
 def format_boxes(bboxes, image_height, image_width):
-    for box in bboxes:
-        ymin = int(box[0] * image_height)
-        xmin = int(box[1] * image_width)
-        ymax = int(box[2] * image_height)
-        xmax = int(box[3] * image_width)
-        width = xmax - xmin
-        height = ymax - ymin
-        box[0], box[1], box[2], box[3] = xmin, ymin, width, height
-    return bboxes
+    """Convert normalized YOLO boxes to clipped ``(x, y, width, height)``."""
+    boxes = np.asarray(bboxes)
+    if boxes.size == 0:
+        return boxes.reshape((-1, 4))
+    if boxes.ndim != 2 or boxes.shape[1] != 4:
+        raise ValueError("bboxes must have shape (N, 4)")
+    if image_height <= 0 or image_width <= 0:
+        raise ValueError("image dimensions must be positive")
+
+    # YOLO returns normalized (ymin, xmin, ymax, xmax).
+    normalized = np.clip(boxes.astype(np.float32), 0.0, 1.0)
+    ymin = np.floor(normalized[:, 0] * image_height)
+    xmin = np.floor(normalized[:, 1] * image_width)
+    ymax = np.ceil(normalized[:, 2] * image_height)
+    xmax = np.ceil(normalized[:, 3] * image_width)
+    xmin = np.clip(xmin, 0, image_width)
+    xmax = np.clip(xmax, 0, image_width)
+    ymin = np.clip(ymin, 0, image_height)
+    ymax = np.clip(ymax, 0, image_height)
+    return np.column_stack((xmin, ymin, xmax - xmin, ymax - ymin)).astype(np.float32)
+
 
 def draw_bbox(image, bboxes, info = False, show_label=True, classes=read_class_names(cfg.YOLO.CLASSES)):
     num_classes = len(classes)
@@ -149,8 +179,8 @@ def draw_bbox(image, bboxes, info = False, show_label=True, classes=read_class_n
 
     out_boxes, out_scores, out_classes, num_boxes = bboxes
     for i in range(num_boxes):
-        if int(out_classes[i]) < 0 or int(out_classes[i]) > num_classes: continue
-        x,y,w,h = out_boxes[i]
+        if int(out_classes[i]) < 0 or int(out_classes[i]) >= num_classes: continue
+        x, y, w, h = (int(value) for value in out_boxes[i])
         fontScale = 0.5
         score = out_scores[i]
         class_ind = int(out_classes[i])
@@ -167,9 +197,9 @@ def draw_bbox(image, bboxes, info = False, show_label=True, classes=read_class_n
             bbox_mess = '%s: %.2f' % (class_name, score)
             t_size = cv2.getTextSize(bbox_mess, 0, fontScale, thickness=bbox_thick // 2)[0]
             c3 = (c1[0] + t_size[0], c1[1] - t_size[1] - 3)
-            cv2.rectangle(image, c1, (np.float32(c3[0]), np.float32(c3[1])), bbox_color, -1) #filled
+            cv2.rectangle(image, c1, (int(c3[0]), int(c3[1])), bbox_color, -1)
 
-            cv2.putText(image, bbox_mess, (c1[0], np.float32(c1[1] - 2)), cv2.FONT_HERSHEY_SIMPLEX,
+            cv2.putText(image, bbox_mess, (int(c1[0]), int(c1[1] - 2)), cv2.FONT_HERSHEY_SIMPLEX,
                         fontScale, (0, 0, 0), bbox_thick // 2, lineType=cv2.LINE_AA)
     return image
 

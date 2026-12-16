@@ -10,8 +10,6 @@ from tensorflow.python.compiler.tensorrt import trt_convert as trt
 import core.utils as utils
 from tensorflow.python.saved_model import signature_constants
 import os
-from tensorflow.compat.v1 import ConfigProto
-from tensorflow.compat.v1 import InteractiveSession
 
 flags.DEFINE_string('weights', './checkpoints/yolov4-416', 'path to weights file')
 flags.DEFINE_string('output', './checkpoints/yolov4-trt-fp16-416', 'path to output')
@@ -21,25 +19,33 @@ flags.DEFINE_string('dataset', "/media/user/Source/Data/coco_dataset/coco/5k.txt
 flags.DEFINE_integer('loop', 8, 'loop')
 
 def representative_data_gen():
-  fimage = open(FLAGS.dataset).read().split()
-  batched_input = np.zeros((FLAGS.loop, FLAGS.input_size, FLAGS.input_size, 3), dtype=np.float32)
-  for input_value in range(FLAGS.loop):
-    if os.path.exists(fimage[input_value]):
-      original_image=cv2.imread(fimage[input_value])
-      original_image = cv2.cvtColor(original_image, cv2.COLOR_BGR2RGB)
-      image_data = utils.image_preporcess(np.copy(original_image), [FLAGS.input_size, FLAGS.input_size])
-      img_in = image_data[np.newaxis, ...].astype(np.float32)
-      batched_input[input_value, :] = img_in
-      # batched_input = tf.constant(img_in)
-      print(input_value)
-      # yield (batched_input, )
-      # yield tf.random.normal((1, 416, 416, 3)),
-    else:
+  with open(FLAGS.dataset, encoding="utf-8") as dataset_file:
+    image_paths = dataset_file.read().split()
+  if FLAGS.loop <= 0:
+    raise ValueError("loop must be positive")
+  valid_images = []
+  for image_path in image_paths:
+    if len(valid_images) >= FLAGS.loop:
+      break
+    original_image = cv2.imread(image_path)
+    if original_image is None:
+      logging.warning("Skipping unreadable calibration image: %s", image_path)
       continue
+    original_image = cv2.cvtColor(original_image, cv2.COLOR_BGR2RGB)
+    image_data = utils.image_preprocess(
+        np.copy(original_image), [FLAGS.input_size, FLAGS.input_size])
+    valid_images.append(image_data.astype(np.float32))
+  if not valid_images:
+    raise ValueError("No readable calibration images found in {}".format(FLAGS.dataset))
+  batched_input = np.stack(valid_images, axis=0)
   batched_input = tf.constant(batched_input)
   yield (batched_input,)
 
 def save_trt():
+  if FLAGS.input_size <= 0 or FLAGS.input_size % 32 != 0:
+    raise ValueError("input_size must be a positive multiple of 32")
+  if FLAGS.loop <= 0 or FLAGS.loop > 8:
+    raise ValueError("loop must be between 1 and 8 for the configured TensorRT batch size")
 
   if FLAGS.quantize_mode == 'int8':
     conversion_params = trt.DEFAULT_TRT_CONVERSION_PARAMS._replace(
@@ -90,9 +96,6 @@ def save_trt():
   print("numb. of all_nodes in TensorRT graph:", all_nodes)
 
 def main(_argv):
-  config = ConfigProto()
-  config.gpu_options.allow_growth = True
-  session = InteractiveSession(config=config)
   save_trt()
 
 if __name__ == '__main__':
